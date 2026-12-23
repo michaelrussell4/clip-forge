@@ -1,10 +1,15 @@
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile, toBlobURL } from '@ffmpeg/util';
+import JSZip from 'jszip';
 import type {
   AspectCrop,
   ExportResult,
+  SplitFormat,
+  SplitSegment,
+  SplitSegmentResult,
   TargetSizeOptions,
   TrimExportOptions,
+  TrimMode,
   TrimRange,
 } from '../types';
 import { calculateTargetBitrate } from './bitrateCalc';
@@ -180,8 +185,9 @@ export async function exportFitToTargetSize(
       `${plan.bufsizeKbps}k`,
     );
 
+    args.push('-map', '0:v:0');
     if (options.includeAudio && plan.audioBitrateKbps > 0) {
-      args.push('-c:a', 'aac', '-b:a', `${plan.audioBitrateKbps}k`, '-ac', '2');
+      args.push('-map', '0:a?', '-c:a', 'aac', '-b:a', `${plan.audioBitrateKbps}k`, '-ac', '2');
     } else {
       args.push('-an');
     }
@@ -225,6 +231,107 @@ export async function exportFitToTargetSize(
   }
 }
 
+function buildVideoSegmentArgs(params: {
+  inName: string;
+  outName: string;
+  startTime: number;
+  durationSec: number;
+  crop: AspectCrop;
+  sourceWidth: number;
+  sourceHeight: number;
+  format: SplitFormat;
+  encodeMode: TrimMode;
+  stripAudio: boolean;
+  crf: number;
+}): { args: string[]; mimeType: string } {
+  const {
+    inName,
+    outName,
+    startTime,
+    durationSec,
+    crop,
+    sourceWidth,
+    sourceHeight,
+    format,
+    encodeMode,
+    stripAudio,
+    crf,
+  } = params;
+
+  const args: string[] = [
+    '-ss',
+    formatFfmpegTimestamp(startTime),
+    '-t',
+    durationSec.toFixed(3),
+    '-i',
+    inName,
+    '-map',
+    '0:v:0',
+  ];
+
+  let mimeType = format === 'mp4' ? 'video/mp4' : 'video/webm';
+
+  if (encodeMode === 'copy' && crop === 'original') {
+    args.push('-c:v', 'copy');
+    if (stripAudio) {
+      args.push('-an');
+    } else {
+      args.push('-map', '0:a?', '-c:a', 'copy');
+    }
+    if (format === 'mp4') {
+      args.push('-movflags', '+faststart');
+    }
+    args.push('-y', outName);
+    return { args, mimeType };
+  }
+
+  const cropFilter = buildCropFilter(crop, sourceWidth, sourceHeight);
+  if (cropFilter) args.push('-vf', cropFilter);
+
+  if (format === 'mp4') {
+    args.push(
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      String(Math.max(18, Math.min(35, Math.round(crf)))),
+      '-pix_fmt',
+      'yuv420p',
+    );
+    if (stripAudio) {
+      args.push('-an');
+    } else {
+      args.push('-map', '0:a?', '-c:a', 'aac', '-b:a', '128k');
+    }
+    args.push('-movflags', '+faststart', '-y', outName);
+    mimeType = 'video/mp4';
+  } else {
+    // WebM VP8/Vorbis (widely supported inside single-threaded ffmpeg.wasm and faster than VP9)
+    args.push(
+      '-c:v',
+      'libvpx',
+      '-b:v',
+      '1800k',
+      '-crf',
+      String(Math.max(10, Math.min(40, Math.round(crf)))),
+      '-deadline',
+      'realtime',
+      '-cpu-used',
+      '5',
+    );
+    if (stripAudio) {
+      args.push('-an');
+    } else {
+      args.push('-map', '0:a?', '-c:a', 'libvorbis', '-b:a', '128k');
+    }
+    args.push('-y', outName);
+    mimeType = 'video/webm';
+  }
+
+  return { args, mimeType };
+}
+
 export interface TrimExportParams {
   file: File;
   baseName: string;
@@ -256,84 +363,46 @@ export async function exportTrimmedClip(params: TrimExportParams): Promise<Expor
     onProgress?.(28, 'Reading source media into FFmpeg memory…');
     await ffmpeg.writeFile(inName, await fetchFile(file));
 
-    const args: string[] = [
-      '-ss',
-      formatFfmpegTimestamp(trim.inTime),
-      '-t',
-      durationSec.toFixed(3),
-      '-i',
-      inName,
-    ];
-
+    let args: string[];
     let mimeType = 'video/mp4';
     let outSuffix = 'trimmed';
 
     if (options.format === 'mp3') {
       // Extract audio track only
-      args.push('-vn', '-c:a', 'libmp3lame', '-b:a', '192k', '-y', outName);
+      args = [
+        '-ss',
+        formatFfmpegTimestamp(trim.inTime),
+        '-t',
+        durationSec.toFixed(3),
+        '-i',
+        inName,
+        '-vn',
+        '-c:a',
+        'libmp3lame',
+        '-b:a',
+        '192k',
+        '-y',
+        outName,
+      ];
       mimeType = 'audio/mpeg';
       outSuffix = 'audio';
-    } else if (options.mode === 'copy' && crop === 'original') {
-      // Fast stream copy (note: container compatibility depends on source codecs)
-      args.push('-c:v', 'copy');
-      if (options.stripAudio) {
-        args.push('-an');
-        outSuffix = 'trimmed-muted';
-      } else {
-        args.push('-c:a', 'copy');
-      }
-      if (options.format === 'mp4') {
-        args.push('-movflags', '+faststart');
-        mimeType = 'video/mp4';
-      } else {
-        mimeType = 'video/webm';
-      }
-      args.push('-y', outName);
-    } else if (options.format === 'mp4') {
-      const cropFilter = buildCropFilter(crop, sourceWidth, sourceHeight);
-      if (cropFilter) args.push('-vf', cropFilter);
-      args.push(
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        String(Math.max(18, Math.min(35, Math.round(options.crf)))),
-        '-pix_fmt',
-        'yuv420p',
-      );
-      if (options.stripAudio) {
-        args.push('-an');
-        outSuffix = 'trimmed-muted';
-      } else {
-        args.push('-c:a', 'aac', '-b:a', '128k');
-      }
-      args.push('-movflags', '+faststart', '-y', outName);
-      mimeType = 'video/mp4';
     } else {
-      // WebM VP8/Vorbis (widely supported inside single-threaded ffmpeg.wasm and noticeably faster than VP9)
-      const cropFilter = buildCropFilter(crop, sourceWidth, sourceHeight);
-      if (cropFilter) args.push('-vf', cropFilter);
-      args.push(
-        '-c:v',
-        'libvpx',
-        '-b:v',
-        '1800k',
-        '-crf',
-        String(Math.max(10, Math.min(40, Math.round(options.crf)))),
-        '-deadline',
-        'realtime',
-        '-cpu-used',
-        '5',
-      );
-      if (options.stripAudio) {
-        args.push('-an');
-        outSuffix = 'trimmed-muted';
-      } else {
-        args.push('-c:a', 'libvorbis', '-b:a', '128k');
-      }
-      args.push('-y', outName);
-      mimeType = 'video/webm';
+      const built = buildVideoSegmentArgs({
+        inName,
+        outName,
+        startTime: trim.inTime,
+        durationSec,
+        crop,
+        sourceWidth,
+        sourceHeight,
+        format: options.format,
+        encodeMode: options.mode,
+        stripAudio: options.stripAudio,
+        crf: options.crf,
+      });
+      args = built.args;
+      mimeType = built.mimeType;
+      if (options.stripAudio) outSuffix = 'trimmed-muted';
     }
 
     progressHandler = (pct, status) => {
@@ -376,4 +445,157 @@ export async function exportTrimmedClip(params: TrimExportParams): Promise<Expor
     await safeDelete(ffmpeg, inName);
     await safeDelete(ffmpeg, outName);
   }
+}
+
+export interface SplitExportParams {
+  file: File;
+  baseName: string;
+  segments: SplitSegment[];
+  crop: AspectCrop;
+  sourceWidth: number;
+  sourceHeight: number;
+  format: SplitFormat;
+  encodeMode: TrimMode;
+  stripAudio: boolean;
+  crf: number;
+  onProgress?: (pct: number, status: string) => void;
+}
+
+/**
+ * Split a source video into multiple segments in one FFmpeg session, writing the source file
+ * into WASM memory once and iterating through each requested SplitSegment.
+ */
+export async function exportSplitSegments(
+  params: SplitExportParams,
+): Promise<SplitSegmentResult[]> {
+  const {
+    file,
+    baseName,
+    segments,
+    crop,
+    sourceWidth,
+    sourceHeight,
+    format,
+    encodeMode,
+    stripAudio,
+    crf,
+    onProgress,
+  } = params;
+
+  if (segments.length === 0) {
+    throw new Error('No segments to export.');
+  }
+
+  const ffmpeg = await ensureFfmpegLoaded((pct, status) => {
+    onProgress?.(Math.round(pct * 0.2), status);
+  });
+
+  const stamp = Date.now();
+  const inName = `input_split_${stamp}.${getFileExtension(file.name)}`;
+  const cropRect = computeCropRect(sourceWidth, sourceHeight, crop);
+  const results: SplitSegmentResult[] = [];
+
+  try {
+    onProgress?.(22, 'Reading source media into FFmpeg memory…');
+    await ffmpeg.writeFile(inName, await fetchFile(file));
+
+    const totalParts = segments.length;
+    const perPartSpan = 74 / totalParts;
+    const padDigits = Math.max(2, String(totalParts).length);
+
+    for (let i = 0; i < totalParts; i++) {
+      const seg = segments[i];
+      const durationSec = Math.max(0.05, seg.endTime - seg.startTime);
+      const outName = `output_split_${stamp}_${seg.index}.${format}`;
+      const basePct = 24 + i * perPartSpan;
+
+      onProgress?.(
+        Math.round(basePct),
+        `Exporting part ${i + 1}/${totalParts} (${seg.label})…`,
+      );
+
+      const { args, mimeType } = buildVideoSegmentArgs({
+        inName,
+        outName,
+        startTime: seg.startTime,
+        durationSec,
+        crop,
+        sourceWidth,
+        sourceHeight,
+        format,
+        encodeMode,
+        stripAudio,
+        crf,
+      });
+
+      progressHandler = (pct) => {
+        const overall = Math.min(98, Math.round(basePct + (pct / 100) * perPartSpan));
+        onProgress?.(overall, `Part ${i + 1}/${totalParts}: encoding… ${pct}%`);
+      };
+
+      const exitCode = await ffmpeg.exec(args);
+      progressHandler = null;
+
+      if (exitCode !== 0) {
+        throw new Error(
+          encodeMode === 'copy'
+            ? `Stream copy failed on part ${seg.index} (code ${exitCode}). Switch to Re-encode.`
+            : `FFmpeg exited with code ${exitCode} on part ${seg.index}.`,
+        );
+      }
+
+      const data = await ffmpeg.readFile(outName);
+      const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(data);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+
+      const suffix = stripAudio ? '-muted' : '';
+      const idxStr = String(seg.index).padStart(padDigits, '0');
+      results.push({
+        segment: seg,
+        blob,
+        url,
+        filename: `${baseName}-part-${idxStr}${suffix}.${format}`,
+        mimeType,
+        width: cropRect.width,
+        height: cropRect.height,
+      });
+
+      await safeDelete(ffmpeg, outName);
+    }
+
+    onProgress?.(100, `Exported ${results.length} clips`);
+    return results;
+  } catch (err) {
+    // Clean up any created URLs if a later segment fails
+    for (const r of results) {
+      URL.revokeObjectURL(r.url);
+    }
+    throw err;
+  } finally {
+    progressHandler = null;
+    await safeDelete(ffmpeg, inName);
+  }
+}
+
+/**
+ * Bundle multiple exported split segment blobs into a single downloadable .zip archive.
+ */
+export async function bundleSegmentsAsZip(
+  results: SplitSegmentResult[],
+  baseName: string,
+): Promise<{ blob: Blob; url: string; filename: string }> {
+  const zip = new JSZip();
+  for (const item of results) {
+    zip.file(item.filename, item.blob);
+  }
+  const blob = await zip.generateAsync({ type: 'blob' });
+  const url = URL.createObjectURL(blob);
+  return {
+    blob,
+    url,
+    filename: `${baseName}-${results.length}-clips.zip`,
+  };
 }

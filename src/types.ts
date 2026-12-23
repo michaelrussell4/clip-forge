@@ -1,6 +1,37 @@
 export type AspectCrop = 'original' | '16:9' | '1:1' | '9:16' | '4:5';
 
-export type ExportTab = 'gif' | 'target-size' | 'trim' | 'frame';
+export type ExportTab = 'gif' | 'target-size' | 'trim' | 'split' | 'frame';
+
+export type SplitMode = 'markers' | 'equal' | 'interval';
+export type SplitFormat = 'mp4' | 'webm';
+
+export interface SplitSegment {
+  index: number;
+  startTime: number;
+  endTime: number;
+  durationSec: number;
+  label: string;
+}
+
+export interface SplitExportOptions {
+  mode: SplitMode;
+  format: SplitFormat;
+  encodeMode: TrimMode;
+  stripAudio: boolean;
+  crf: number;
+  equalCount: number;
+  intervalSec: number;
+}
+
+export interface SplitSegmentResult {
+  segment: SplitSegment;
+  blob: Blob;
+  url: string;
+  filename: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+}
 
 export interface VideoMeta {
   name: string;

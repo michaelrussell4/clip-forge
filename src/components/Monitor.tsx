@@ -89,6 +89,13 @@ export function Monitor({
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
 
+  const handleLoadedMetadata = () => {
+    if (videoRef.current && !isMuted) {
+      videoRef.current.volume = 1;
+    }
+    onVideoLoadedMetadata();
+  };
+
   const handleDragEnter = (e: React.DragEvent) => {
     e.preventDefault();
     dragDepthRef.current += 1;
@@ -201,7 +208,7 @@ export function Monitor({
               playsInline
               preload="metadata"
               onClick={onTogglePlay}
-              onLoadedMetadata={onVideoLoadedMetadata}
+              onLoadedMetadata={handleLoadedMetadata}
               onTimeUpdate={onVideoTimeUpdate}
               onPlay={() => onVideoPlayState(true)}
               onPause={() => onVideoPlayState(false)}
@@ -418,11 +425,17 @@ export function Monitor({
             type="button"
             disabled={!sourceUrl}
             onClick={onToggleMute}
-            aria-label={isMuted ? 'Unmute preview' : 'Mute preview'}
-            title={isMuted ? 'Unmute preview (M)' : 'Mute preview (M)'}
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded text-[#94A3B8] transition hover:bg-[#1E242D] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+            aria-pressed={!isMuted}
+            aria-label={isMuted ? 'Unmute preview audio (currently OFF)' : 'Mute preview audio (currently ON)'}
+            title={isMuted ? 'Audio OFF — click to unmute preview (M)' : 'Audio ON — click to mute preview (M)'}
+            className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded px-2 font-mono-tc text-[10px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-35 ${
+              isMuted
+                ? 'bg-[#EF4444]/15 text-[#FCA5A5] ring-1 ring-[#EF4444]/40 hover:bg-[#EF4444]/25'
+                : 'bg-[#10B981]/15 text-[#34D399] ring-1 ring-[#10B981]/40 hover:bg-[#10B981]/25'
+            }`}
           >
             {isMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            <span>{isMuted ? 'OFF' : 'ON'}</span>
           </button>
 
           {sourceUrl && (

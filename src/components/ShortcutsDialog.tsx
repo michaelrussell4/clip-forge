@@ -12,6 +12,7 @@ const SHORTCUTS = [
   { keys: ['→', '.'], desc: 'Step forward 1 frame' },
   { keys: ['I'], desc: 'Set Trim In at playhead' },
   { keys: ['O'], desc: 'Set Trim Out at playhead' },
+  { keys: ['S'], desc: 'Add split cut marker at playhead' },
   { keys: ['L'], desc: 'Toggle Loop selection' },
   { keys: ['M'], desc: 'Mute / Unmute preview audio' },
   { keys: ['?'], desc: 'Open this shortcuts dialog' },

@@ -65,42 +65,96 @@ export async function generateDemoClip(
   const mimeType = pickSupportedMimeType();
   const stream = canvas.captureStream(fps);
 
-  // Add a subtle broadcast reference tone (440 Hz ping at start & each second) if Web Audio works
+  // Build an audible, continuous 5-second synth chord pad + arpeggio + beat markers via Web Audio
   let audioCtx: AudioContext | null = null;
+  let masterGain: GainNode | null = null;
   let stopTone = false;
   try {
     audioCtx = new AudioContext();
     const dest = audioCtx.createMediaStreamDestination();
-    const masterGain = audioCtx.createGain();
-    masterGain.gain.value = 0.08;
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.22;
     masterGain.connect(dest);
-
-    const schedulePing = (when: number, freq: number, len = 0.09) => {
-      if (!audioCtx || stopTone) return;
-      const osc = audioCtx.createOscillator();
-      const env = audioCtx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, when);
-      env.gain.setValueAtTime(0.001, when);
-      env.gain.exponentialRampToValueAtTime(1, when + 0.01);
-      env.gain.exponentialRampToValueAtTime(0.001, when + len);
-      osc.connect(env);
-      env.connect(masterGain);
-      osc.start(when);
-      osc.stop(when + len + 0.02);
-    };
-
-    const startAudioTime = audioCtx.currentTime + 0.05;
-    for (let s = 0; s < durationSec; s++) {
-      schedulePing(startAudioTime + s, s === 0 ? 880 : 587.33, s === 0 ? 0.14 : 0.08);
-    }
 
     for (const track of dest.stream.getAudioTracks()) {
       stream.addTrack(track);
     }
   } catch {
     audioCtx = null;
+    masterGain = null;
   }
+
+  const scheduleDemoAudio = () => {
+    if (!audioCtx || !masterGain || stopTone) return;
+    const ctxRef = audioCtx;
+    const out = masterGain;
+    const t0 = ctxRef.currentTime + 0.03;
+
+    // 1. Continuous warm chord pad across the full 5s (Cmaj7 -> Am7 -> Fmaj7 -> G6)
+    const chords = [
+      { start: 0.0, dur: 1.35, freqs: [130.81, 196.0, 246.94, 329.63] },
+      { start: 1.25, dur: 1.35, freqs: [110.0, 164.81, 196.0, 261.63] },
+      { start: 2.5, dur: 1.35, freqs: [174.61, 220.0, 261.63, 329.63] },
+      { start: 3.75, dur: 1.35, freqs: [196.0, 246.94, 293.66, 329.63] },
+    ];
+
+    for (const chord of chords) {
+      for (const freq of chord.freqs) {
+        const osc = ctxRef.createOscillator();
+        const env = ctxRef.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t0 + chord.start);
+        env.gain.setValueAtTime(0.001, t0 + chord.start);
+        env.gain.linearRampToValueAtTime(0.16, t0 + chord.start + 0.14);
+        env.gain.setValueAtTime(0.14, t0 + chord.start + chord.dur - 0.18);
+        env.gain.exponentialRampToValueAtTime(0.001, t0 + chord.start + chord.dur);
+        osc.connect(env);
+        env.connect(out);
+        osc.start(t0 + chord.start);
+        osc.stop(t0 + chord.start + chord.dur + 0.02);
+      }
+    }
+
+    // 2. Warm arpeggiated notes every 0.25s across the entire 5 seconds
+    const arpNotes = [
+      261.63, 329.63, 392.0, 493.88, 523.25,
+      440.0, 392.0, 329.63, 349.23, 440.0,
+      523.25, 659.25, 587.33, 493.88, 392.0,
+      440.0, 493.88, 587.33, 659.25, 783.99,
+    ];
+    for (let i = 0; i < arpNotes.length; i++) {
+      const when = t0 + i * 0.25;
+      if (when >= t0 + durationSec) break;
+      const osc = ctxRef.createOscillator();
+      const env = ctxRef.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(arpNotes[i], when);
+      env.gain.setValueAtTime(0.001, when);
+      env.gain.exponentialRampToValueAtTime(0.32, when + 0.015);
+      env.gain.exponentialRampToValueAtTime(0.001, when + 0.24);
+      osc.connect(env);
+      env.connect(out);
+      osc.start(when);
+      osc.stop(when + 0.26);
+    }
+
+    // 3. Crisp broadcast second beat markers
+    for (let s = 0; s < durationSec; s++) {
+      const when = t0 + s;
+      const len = s === 0 ? 0.14 : 0.09;
+      const osc = ctxRef.createOscillator();
+      const env = ctxRef.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(s === 0 ? 880 : 587.33, when);
+      env.gain.setValueAtTime(0.001, when);
+      env.gain.exponentialRampToValueAtTime(0.45, when + 0.01);
+      env.gain.exponentialRampToValueAtTime(0.001, when + len);
+      osc.connect(env);
+      env.connect(out);
+      osc.start(when);
+      osc.stop(when + len + 0.02);
+    }
+  };
 
   const chunks: BlobPart[] = [];
   const recorder = new MediaRecorder(stream, {
@@ -317,6 +371,15 @@ export async function generateDemoClip(
 
   drawFrame(0, 0);
   recorder.start(120);
+
+  if (audioCtx) {
+    try {
+      await audioCtx.resume();
+    } catch {
+      // ignore resume errors in restricted contexts
+    }
+    scheduleDemoAudio();
+  }
 
   const startTs = performance.now();
   let lastTs = startTs;

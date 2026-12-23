@@ -1,7 +1,8 @@
 import { useRef } from 'react';
-import { RotateCcw, Scissors } from 'lucide-react';
+import { RotateCcw, Scissors, SplitSquareHorizontal, X } from 'lucide-react';
 import type { TrimRange, VideoMeta } from '../types';
 import { estimateTrimmedBytes, formatBytes } from '../utils/bitrateCalc';
+import { buildSegmentsFromMarkers } from '../utils/splitCalc';
 import {
   clamp,
   formatShortDuration,
@@ -15,9 +16,12 @@ interface TimelineProps {
   trim: TrimRange;
   currentTime: number;
   thumbnails: string[];
+  splitPoints: number[];
   onSeek: (time: number) => void;
   onChangeTrim: (next: TrimRange) => void;
   onResetTrim: () => void;
+  onSplitAtPlayhead: () => void;
+  onRemoveSplitPoint: (index: number) => void;
 }
 
 type DragTarget = 'in' | 'out' | 'playhead' | null;
@@ -27,9 +31,12 @@ export function Timeline({
   trim,
   currentTime,
   thumbnails,
+  splitPoints,
   onSeek,
   onChangeTrim,
   onResetTrim,
+  onSplitAtPlayhead,
+  onRemoveSplitPoint,
 }: TimelineProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dragTargetRef = useRef<DragTarget>(null);
@@ -100,6 +107,18 @@ export function Timeline({
   });
 
   const isTrimmed = meta ? trim.inTime > 0.02 || trim.outTime < meta.duration - 0.02 : false;
+  const visibleSplitEntries = meta
+    ? splitPoints
+        .map((time, idx) => ({ time, idx }))
+        .filter((item) => item.time > trim.inTime && item.time < trim.outTime)
+    : [];
+  const markerSegments =
+    meta && visibleSplitEntries.length > 0
+      ? buildSegmentsFromMarkers(
+          trim,
+          visibleSplitEntries.map((s) => s.time),
+        )
+      : [];
 
   return (
     <section aria-label="Trim timeline" className="nle-panel rounded-lg p-3">
@@ -136,6 +155,16 @@ export function Timeline({
               <span className="font-semibold">{formatBytes(estBytes)}</span>
             </div>
           )}
+          <button
+            type="button"
+            disabled={!meta}
+            onClick={onSplitAtPlayhead}
+            className="nle-btn-secondary inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 text-[10px] font-semibold text-[#10B981] hover:border-[#10B981]/60"
+            title="Split clip at playhead (S)"
+          >
+            <SplitSquareHorizontal className="h-3 w-3" />
+            Split (S)
+          </button>
           <button
             type="button"
             disabled={!isTrimmed}
@@ -285,6 +314,49 @@ export function Timeline({
               <span className="h-6 w-0.5 rounded-full bg-white/90" />
             </div>
 
+            {/* Segment index badges when split cut markers exist */}
+            {markerSegments.map((seg) => {
+              const startPct = duration > 0 ? clamp((seg.startTime / duration) * 100, 0, 100) : 0;
+              const endPct = duration > 0 ? clamp((seg.endTime / duration) * 100, 0, 100) : 100;
+              const midPct = (startPct + endPct) / 2;
+              return (
+                <div
+                  key={`seg-${seg.index}`}
+                  style={{ left: `${midPct}%` }}
+                  className="pointer-events-none absolute bottom-1 z-10 -translate-x-1/2 rounded bg-[#090B0E]/85 px-1.5 py-0.5 font-mono-tc text-[9px] font-bold text-[#34D399] ring-1 ring-[#10B981]/50"
+                >
+                  {seg.index}
+                </div>
+              );
+            })}
+
+            {/* Split cut markers (dashed emerald vertical cut lines with removable × tab) */}
+            {visibleSplitEntries.map(({ time, idx }) => {
+              const pct = duration > 0 ? clamp((time / duration) * 100, 0, 100) : 0;
+              return (
+                <div
+                  key={`split-${idx}-${time}`}
+                  style={{ left: `${pct}%` }}
+                  className="absolute -top-2.5 bottom-0 z-15 flex -translate-x-1/2 flex-col items-center"
+                >
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveSplitPoint(idx);
+                    }}
+                    aria-label={`Remove split marker at ${formatTimecode(time, fps)}`}
+                    title={`Cut at ${formatTimecode(time, fps)} — click to remove`}
+                    className="flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full bg-[#10B981] text-[#052E16] shadow-sm transition hover:bg-[#F43F5E] hover:text-white"
+                  >
+                    <X className="h-2.5 w-2.5 stroke-[3]" />
+                  </button>
+                  <div className="pointer-events-none w-0 flex-1 border-l-2 border-dashed border-[#10B981] shadow-[0_0_6px_rgba(16,185,129,0.5)]" />
+                </div>
+              );
+            })}
+
             {/* Broadcast amber Playhead */}
             <div
               style={{ left: `${playPct}%` }}
@@ -304,7 +376,7 @@ export function Timeline({
 
       {/* Quick timeline hint */}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-        <span>Drag cobalt handles to trim • Scrub anywhere on track with amber playhead</span>
+        <span>Drag cobalt handles to trim • Press S to split at playhead • Scrub with amber playhead</span>
         {meta && (
           <span className="font-mono-tc">
             Total {formatShortDuration(duration)} • Source {formatBytes(meta.sizeBytes)}

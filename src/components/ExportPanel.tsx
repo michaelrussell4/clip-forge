@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   Camera,
   Check,
   Copy,
@@ -8,9 +9,14 @@ import {
   Film,
   Gauge,
   Loader2,
+  Minus,
   Music,
+  Play,
+  Plus,
   Scissors,
   Sparkles,
+  SplitSquareHorizontal,
+  Trash2,
   VolumeX,
   Zap,
 } from 'lucide-react';
@@ -19,6 +25,11 @@ import type {
   ExportResult,
   ExportTab,
   GifOptions,
+  SplitExportOptions,
+  SplitFormat,
+  SplitMode,
+  SplitSegment,
+  SplitSegmentResult,
   TargetSizeOptions,
   TrimExportOptions,
   TrimFormat,
@@ -27,9 +38,20 @@ import type {
   VideoMeta,
 } from '../types';
 import { SIZE_PRESETS_MB, calculateTargetBitrate, formatBytes } from '../utils/bitrateCalc';
-import { exportFitToTargetSize, exportTrimmedClip, isFfmpegLoaded } from '../utils/ffmpegService';
+import {
+  bundleSegmentsAsZip,
+  exportFitToTargetSize,
+  exportSplitSegments,
+  exportTrimmedClip,
+  isFfmpegLoaded,
+} from '../utils/ffmpegService';
 import { copyFrameToClipboard, grabVideoFrame, type FrameFormat } from '../utils/frameGrab';
 import { exportGif } from '../utils/gifExport';
+import {
+  buildEqualSegments,
+  buildIntervalSegments,
+  buildSegmentsFromMarkers,
+} from '../utils/splitCalc';
 import { computeCropRect, formatShortDuration, formatTimecode } from '../utils/timecode';
 
 interface ExportPanelProps {
@@ -41,15 +63,31 @@ interface ExportPanelProps {
   crop: AspectCrop;
   currentTime: number;
   activeTab: ExportTab;
+  splitPoints: number[];
   onChangeTab: (tab: ExportTab) => void;
+  onSplitAtPlayhead: () => void;
+  onClearSplitPoints: () => void;
+  onPreviewSegment: (segment: SplitSegment) => void;
 }
 
 const TABS: { id: ExportTab; label: string; badge?: string; icon: typeof Sparkles }[] = [
   { id: 'gif', label: 'GIF', badge: 'Instant', icon: Sparkles },
   { id: 'target-size', label: 'Fit Size', icon: Gauge },
   { id: 'trim', label: 'Trim', icon: Scissors },
+  { id: 'split', label: 'Split', icon: SplitSquareHorizontal },
   { id: 'frame', label: 'Frame', icon: Camera },
 ];
+
+const INTERVAL_PRESETS = [5, 15, 30, 60];
+
+function downloadUrl(url: string, filename: string): void {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
 
 function stripExtension(filename: string): string {
   const dot = filename.lastIndexOf('.');
@@ -74,7 +112,11 @@ export function ExportPanel({
   crop,
   currentTime,
   activeTab,
+  splitPoints,
   onChangeTab,
+  onSplitAtPlayhead,
+  onClearSplitPoints,
+  onPreviewSegment,
 }: ExportPanelProps) {
   // GIF state
   const [gifOpts, setGifOpts] = useState<GifOptions>({
@@ -99,6 +141,21 @@ export function ExportPanel({
     stripAudio: false,
     crf: 23,
   });
+
+  // Split state (stripAudio defaults to false so audio is preserved!)
+  const [splitOpts, setSplitOpts] = useState<SplitExportOptions>({
+    mode: 'markers',
+    format: 'mp4',
+    encodeMode: 'reencode',
+    stripAudio: false,
+    crf: 23,
+    equalCount: 2,
+    intervalSec: 15,
+  });
+  const [intervalInput, setIntervalInput] = useState('15');
+  const [splitResults, setSplitResults] = useState<SplitSegmentResult[]>([]);
+  const [splitZip, setSplitZip] = useState<{ blob: Blob; url: string; filename: string } | null>(null);
+  const [activeSplitPreviewIdx, setActiveSplitPreviewIdx] = useState<number>(0);
 
   // Frame Grab state
   const [frameFormat, setFrameFormat] = useState<FrameFormat>('png');
@@ -128,11 +185,57 @@ export function ExportPanel({
     });
   }, [sizeOpts, trimDuration, cropRect?.width, cropRect?.height, meta?.width, meta?.height]);
 
+  const splitSegments = useMemo<SplitSegment[]>(() => {
+    if (!meta || trim.outTime <= trim.inTime) return [];
+    if (splitOpts.mode === 'markers') {
+      return buildSegmentsFromMarkers(trim, splitPoints);
+    }
+    if (splitOpts.mode === 'equal') {
+      return buildEqualSegments(trim, splitOpts.equalCount);
+    }
+    return buildIntervalSegments(trim, splitOpts.intervalSec);
+  }, [meta, trim, splitPoints, splitOpts.mode, splitOpts.equalCount, splitOpts.intervalSec]);
+
+  const revokeSplitArtifacts = (
+    items: SplitSegmentResult[],
+    zip: { url: string } | null,
+  ) => {
+    for (const item of items) {
+      URL.revokeObjectURL(item.url);
+    }
+    if (zip?.url) URL.revokeObjectURL(zip.url);
+  };
+
+  // Clean up object URLs on unmount
+  const resultRef = useRef<ExportResult | null>(null);
+  const splitResultsRef = useRef<SplitSegmentResult[]>([]);
+  const splitZipRef = useRef<{ blob: Blob; url: string; filename: string } | null>(null);
+  resultRef.current = result;
+  splitResultsRef.current = splitResults;
+  splitZipRef.current = splitZip;
+
+  useEffect(() => {
+    return () => {
+      if (resultRef.current?.url) URL.revokeObjectURL(resultRef.current.url);
+      revokeSplitArtifacts(splitResultsRef.current, splitZipRef.current);
+    };
+  }, []);
+
   const setNewResult = (next: ExportResult) => {
     setResult((prev) => {
       if (prev?.url) URL.revokeObjectURL(prev.url);
       return next;
     });
+  };
+
+  const setNewSplitResults = (
+    items: SplitSegmentResult[],
+    zip: { blob: Blob; url: string; filename: string } | null,
+  ) => {
+    revokeSplitArtifacts(splitResultsRef.current, splitZipRef.current);
+    setSplitResults(items);
+    setSplitZip(zip);
+    setActiveSplitPreviewIdx(0);
   };
 
   const resetFeedback = () => {
@@ -229,6 +332,41 @@ export function ExportPanel({
     }
   };
 
+  const handleExportSplit = async () => {
+    if (!file || !meta || splitSegments.length === 0) return;
+    resetFeedback();
+    setBusy(true);
+    setProgress(0);
+    setStatusText(isFfmpegLoaded() ? 'Starting multi-segment split…' : 'Lazy-loading FFmpeg WASM core…');
+
+    try {
+      const exported = await exportSplitSegments({
+        file,
+        baseName,
+        segments: splitSegments,
+        crop,
+        sourceWidth: meta.width,
+        sourceHeight: meta.height,
+        format: splitOpts.format,
+        encodeMode: splitOpts.encodeMode,
+        stripAudio: splitOpts.stripAudio,
+        crf: splitOpts.crf,
+        onProgress: (pct, msg) => {
+          setProgress(pct);
+          setStatusText(msg);
+        },
+      });
+      setStatusText('Packaging .zip archive…');
+      const zip = await bundleSegmentsAsZip(exported, baseName);
+      setNewSplitResults(exported, zip);
+      setStatusText(`Ready: ${exported.length} clips bundled in .zip`);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'Split export failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleGrabFrame = async () => {
     const video = videoRef.current;
     if (!video || !meta) return;
@@ -276,7 +414,7 @@ export function ExportPanel({
       <div
         role="tablist"
         aria-label="Export workflows"
-        className="grid grid-cols-4 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-alt)]/60 p-1"
+        className="grid grid-cols-5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-alt)]/60 p-1"
       >
         {TABS.map((tab) => {
           const Icon = tab.icon;
@@ -659,7 +797,272 @@ export function ExportPanel({
           </div>
         )}
 
-        {/* 4. FRAME GRABBER */}
+        {/* 4. SPLIT INTO MULTIPLE CLIPS */}
+        {activeTab === 'split' && (
+          <div className="flex flex-col gap-3.5">
+            <div>
+              <h2 className="font-display text-sm font-semibold">Split Video</h2>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Cut by markers, equal parts, or fixed interval &amp; export as .zip
+              </p>
+            </div>
+
+            {/* Mode selector */}
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: 'markers', label: 'Cut Markers' },
+                  { id: 'equal', label: 'Equal Parts' },
+                  { id: 'interval', label: 'Every N Sec' },
+                ] as { id: SplitMode; label: string }[]
+              ).map((m) => {
+                const active = splitOpts.mode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setSplitOpts({ ...splitOpts, mode: m.id })}
+                    className={`cursor-pointer rounded-md border px-1.5 py-2 text-[10px] font-semibold leading-tight transition ${
+                      active
+                        ? 'border-[#10B981] bg-[#10B981]/15 text-[#10B981]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Mode-specific controls */}
+            {splitOpts.mode === 'markers' && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!meta}
+                  onClick={onSplitAtPlayhead}
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[#10B981]/50 bg-[#10B981]/12 px-2.5 py-2 text-[11px] font-semibold text-[#10B981] transition hover:bg-[#10B981]/20 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <SplitSquareHorizontal className="h-3.5 w-3.5" />
+                  Split at Playhead (S)
+                </button>
+                <button
+                  type="button"
+                  disabled={splitPoints.length === 0}
+                  onClick={onClearSplitPoints}
+                  title="Clear all cut markers"
+                  className="nle-btn-secondary inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-2 text-[11px] font-semibold"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear ({splitPoints.length})
+                </button>
+              </div>
+            )}
+
+            {splitOpts.mode === 'equal' && (
+              <div className="flex items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-xs">
+                <span className="font-medium text-[var(--text-secondary)]">Number of parts</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease part count"
+                    disabled={splitOpts.equalCount <= 2}
+                    onClick={() =>
+                      setSplitOpts((prev) => ({
+                        ...prev,
+                        equalCount: Math.max(2, prev.equalCount - 1),
+                      }))
+                    }
+                    className="nle-btn-secondary inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </button>
+                  <span className="w-6 text-center font-mono-tc text-sm font-bold">
+                    {splitOpts.equalCount}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase part count"
+                    disabled={splitOpts.equalCount >= 10}
+                    onClick={() =>
+                      setSplitOpts((prev) => ({
+                        ...prev,
+                        equalCount: Math.min(10, prev.equalCount + 1),
+                      }))
+                    }
+                    className="nle-btn-secondary inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {splitOpts.mode === 'interval' && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-4 gap-1.5">
+                  {INTERVAL_PRESETS.map((sec) => {
+                    const active = splitOpts.intervalSec === sec;
+                    return (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => {
+                          setSplitOpts({ ...splitOpts, intervalSec: sec });
+                          setIntervalInput(String(sec));
+                        }}
+                        className={`cursor-pointer rounded-md border py-1.5 font-mono-tc text-[11px] font-bold transition ${
+                          active
+                            ? 'border-[#10B981] bg-[#10B981]/15 text-[#10B981]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    );
+                  })}
+                </div>
+                <label className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-[var(--text-secondary)]">Custom interval (sec)</span>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={600}
+                    step={0.5}
+                    value={intervalInput}
+                    onChange={(e) => {
+                      setIntervalInput(e.target.value);
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val) && val >= 0.5) {
+                        setSplitOpts({ ...splitOpts, intervalSec: Math.min(600, val) });
+                      }
+                    }}
+                    className="nle-input w-20 rounded-md px-2 py-1 text-right font-mono-tc text-xs font-semibold"
+                  />
+                </label>
+              </div>
+            )}
+
+            {/* Format + Encode mode */}
+            <div className="grid grid-cols-2 gap-1.5">
+              {(['mp4', 'webm'] as SplitFormat[]).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setSplitOpts({ ...splitOpts, format: fmt })}
+                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-md border py-1.5 text-[11px] font-semibold uppercase transition ${
+                    splitOpts.format === fmt
+                      ? 'border-[#3B82F6] bg-[#3B82F6]/12 text-[var(--accent-cobalt-text)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <Film className="h-3.5 w-3.5" />
+                  {fmt}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { id: 'reencode', label: 'Re-encode', note: 'Frame accurate' },
+                  { id: 'copy', label: 'Stream Copy', note: 'Fastest, no crop' },
+                ] as { id: TrimMode; label: string; note: string }[]
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => setSplitOpts({ ...splitOpts, encodeMode: mode.id })}
+                  className={`cursor-pointer rounded-md border px-2 py-1.5 text-left transition ${
+                    splitOpts.encodeMode === mode.id
+                      ? 'border-[#3B82F6] bg-[#3B82F6]/12 text-[var(--accent-cobalt-text)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold">{mode.label}</div>
+                  <div className="text-[10px] text-[var(--text-muted)]">{mode.note}</div>
+                </button>
+              ))}
+            </div>
+
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <VolumeX className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                Strip / mute audio
+              </span>
+              <input
+                type="checkbox"
+                checked={splitOpts.stripAudio}
+                onChange={(e) => setSplitOpts({ ...splitOpts, stripAudio: e.target.checked })}
+                className="h-4 w-4 cursor-pointer"
+              />
+            </label>
+
+            {/* Interactive Segments Preview List */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-[var(--text-secondary)]">
+                  Segments Preview
+                </span>
+                <span className="font-mono-tc text-[var(--text-muted)]">
+                  {splitSegments.length} {splitSegments.length === 1 ? 'clip' : 'clips'}
+                </span>
+              </div>
+              <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1.5">
+                {splitSegments.length > 0 ? (
+                  splitSegments.map((seg) => (
+                    <div
+                      key={seg.index}
+                      className="flex items-center justify-between gap-2 rounded bg-[var(--bg-panel)] px-2 py-1.5 text-[10px]"
+                    >
+                      <div className="min-w-0 font-mono-tc">
+                        <span className="font-bold text-[#10B981]">{seg.label}:</span>{' '}
+                        <span className="text-[var(--text-primary)]">
+                          {formatTimecode(seg.startTime, meta?.fps ?? 30)} →{' '}
+                          {formatTimecode(seg.endTime, meta?.fps ?? 30)}
+                        </span>{' '}
+                        <span className="text-[var(--text-muted)]">
+                          ({formatShortDuration(seg.durationSec)})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onPreviewSegment(seg)}
+                        title={`Play ${seg.label} on monitor`}
+                        aria-label={`Play ${seg.label} on monitor`}
+                        className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded bg-[#3B82F6]/15 text-[var(--accent-cobalt-text)] transition hover:bg-[#3B82F6] hover:text-white"
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <p className="py-3 text-center text-[11px] text-[var(--text-muted)]">
+                    Load a video to preview split segments.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={disabled || splitSegments.length === 0}
+              onClick={handleExportSplit}
+              className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-md bg-[#10B981] px-3 py-2.5 text-xs font-bold text-[#052E16] transition hover:bg-[#34D399] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {busy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Archive className="h-4 w-4" />
+              )}
+              {busy
+                ? 'Splitting…'
+                : `Export All ${splitSegments.length} ${splitSegments.length === 1 ? 'Clip' : 'Clips'} (.zip)`}
+            </button>
+          </div>
+        )}
+
+        {/* 5. FRAME GRABBER */}
         {activeTab === 'frame' && (
           <div className="flex flex-col gap-3.5">
             <div>
@@ -756,8 +1159,85 @@ export function ExportPanel({
           </div>
         )}
 
+        {/* Split export results card */}
+        {activeTab === 'split' && splitResults.length > 0 && splitZip && (
+          <div className="mt-auto space-y-2.5 rounded-md border border-[#10B981]/40 bg-[var(--bg-input)] p-3">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#10B981]">
+                <Check className="h-3.5 w-3.5" />
+                {splitResults.length} Clips Ready
+              </span>
+              <span className="font-mono-tc text-[11px] font-semibold">
+                {formatBytes(splitZip.blob.size)}
+              </span>
+            </div>
+
+            {/* Playable preview of selected segment (with audio enabled) */}
+            {splitResults[activeSplitPreviewIdx] && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between font-mono-tc text-[10px] text-[var(--text-muted)]">
+                  <span className="truncate font-semibold text-[var(--text-secondary)]">
+                    Preview: {splitResults[activeSplitPreviewIdx].segment.label}
+                  </span>
+                  <span>{formatBytes(splitResults[activeSplitPreviewIdx].blob.size)}</span>
+                </div>
+                <video
+                  key={splitResults[activeSplitPreviewIdx].url}
+                  src={splitResults[activeSplitPreviewIdx].url}
+                  controls
+                  playsInline
+                  className="max-h-36 w-full rounded bg-black"
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => downloadUrl(splitZip.url, splitZip.filename)}
+              className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[#10B981] px-3 py-2 text-xs font-bold text-[#052E16] transition hover:bg-[#34D399]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download All (.zip)
+            </button>
+
+            <div className="max-h-32 space-y-1 overflow-y-auto pr-0.5">
+              {splitResults.map((item, idx) => (
+                <div
+                  key={item.filename}
+                  className={`flex items-center justify-between gap-2 rounded border px-2 py-1 text-[10px] ${
+                    idx === activeSplitPreviewIdx
+                      ? 'border-[#10B981]/60 bg-[#10B981]/10'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-panel)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setActiveSplitPreviewIdx(idx)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left font-mono-tc hover:text-[#10B981]"
+                  >
+                    <Play className="h-2.5 w-2.5 shrink-0 fill-current" />
+                    <span className="truncate">{item.filename}</span>
+                  </button>
+                  <span className="shrink-0 font-mono-tc text-[var(--text-muted)]">
+                    {formatBytes(item.blob.size)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => downloadUrl(item.url, item.filename)}
+                    title={`Download ${item.filename}`}
+                    aria-label={`Download ${item.filename}`}
+                    className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded bg-[var(--bg-panel-alt)] text-[var(--text-primary)] hover:bg-[#10B981] hover:text-[#052E16]"
+                  >
+                    <Download className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Output preview card */}
-        {result && (
+        {result && activeTab !== 'split' && (
           <div className="mt-auto space-y-2.5 rounded-md border border-[#10B981]/40 bg-[var(--bg-input)] p-3">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[#10B981]">
@@ -783,7 +1263,6 @@ export function ExportPanel({
               <video
                 src={result.url}
                 controls
-                muted
                 playsInline
                 className="max-h-40 w-full rounded bg-black"
               />

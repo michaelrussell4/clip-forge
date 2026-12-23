@@ -4,9 +4,10 @@ import { Header } from './components/Header';
 import { Monitor } from './components/Monitor';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { Timeline } from './components/Timeline';
-import type { AspectCrop, ExportTab, TrimRange, VideoMeta } from './types';
+import type { AspectCrop, ExportTab, SplitSegment, TrimRange, VideoMeta } from './types';
 import { generateDemoClip } from './utils/demoClip';
 import { extractTimelineThumbnails } from './utils/frameGrab';
+import { addSplitPoint, removeSplitPoint } from './utils/splitCalc';
 import { clamp, setTrimIn, setTrimOut, stepFrame } from './utils/timecode';
 
 function getStoredScheme(): 'light' | 'dark' | null {
@@ -43,6 +44,7 @@ export default function App() {
   const [isMuted, setIsMuted] = useState(false);
   const [crop, setCrop] = useState<AspectCrop>('original');
   const [activeTab, setActiveTab] = useState<ExportTab>('gif');
+  const [splitPoints, setSplitPoints] = useState<number[]>([]);
   const [thumbnails, setThumbnails] = useState<string[]>([]);
   const [demoGenerating, setDemoGenerating] = useState(false);
   const [demoProgress, setDemoProgress] = useState(0);
@@ -92,6 +94,7 @@ export default function App() {
     (nextFile: File, opts?: { durationHint?: number; fpsHint?: number; isDemo?: boolean }) => {
       setErrorMsg(null);
       setThumbnails([]);
+      setSplitPoints([]);
       setIsPlaying(false);
       setCurrentTime(0);
       setMeta(null);
@@ -255,6 +258,31 @@ export default function App() {
     setTrim((prev) => setTrimOut(prev, currentTime, meta.duration));
   }, [meta, currentTime]);
 
+  const handleSplitAtPlayhead = useCallback(() => {
+    if (!meta) return;
+    setSplitPoints((prev) => addSplitPoint(prev, currentTime, trim));
+  }, [meta, currentTime, trim]);
+
+  const handleRemoveSplitPoint = useCallback((index: number) => {
+    setSplitPoints((prev) => removeSplitPoint(prev, index));
+  }, []);
+
+  const handleClearSplitPoints = useCallback(() => {
+    setSplitPoints([]);
+  }, []);
+
+  const handlePreviewSegment = useCallback(
+    (segment: SplitSegment) => {
+      const video = videoRef.current;
+      if (!video || !meta) return;
+      const target = clamp(segment.startTime, 0, meta.duration);
+      video.currentTime = target;
+      setCurrentTime(target);
+      video.play().catch(() => {});
+    },
+    [meta],
+  );
+
   // Global keyboard shortcuts (ignored inside form inputs / dialog)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -292,6 +320,9 @@ export default function App() {
       } else if (e.key === 'o' || e.key === 'O') {
         e.preventDefault();
         handleSetOutAtPlayhead();
+      } else if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        handleSplitAtPlayhead();
       } else if (e.key === 'l' || e.key === 'L') {
         e.preventDefault();
         setLoopSelection((prev) => !prev);
@@ -310,6 +341,7 @@ export default function App() {
     handleStepFrame,
     handleSetInAtPlayhead,
     handleSetOutAtPlayhead,
+    handleSplitAtPlayhead,
   ]);
 
   return (
@@ -371,13 +403,16 @@ export default function App() {
             trim={trim}
             currentTime={currentTime}
             thumbnails={thumbnails}
+            splitPoints={splitPoints}
             onSeek={handleSeek}
             onChangeTrim={setTrim}
             onResetTrim={() => meta && setTrim({ inTime: 0, outTime: meta.duration })}
+            onSplitAtPlayhead={handleSplitAtPlayhead}
+            onRemoveSplitPoint={handleRemoveSplitPoint}
           />
         </div>
 
-        {/* Right column: 4-workflow Export Inspector */}
+        {/* Right column: 5-workflow Export Inspector */}
         <ExportPanel
           file={file}
           sourceUrl={sourceUrl}
@@ -387,7 +422,11 @@ export default function App() {
           crop={crop}
           currentTime={currentTime}
           activeTab={activeTab}
+          splitPoints={splitPoints}
           onChangeTab={setActiveTab}
+          onSplitAtPlayhead={handleSplitAtPlayhead}
+          onClearSplitPoints={handleClearSplitPoints}
+          onPreviewSegment={handlePreviewSegment}
         />
       </main>
 
