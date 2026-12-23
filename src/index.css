@@ -1,0 +1,277 @@
+@import "tailwindcss";
+
+/* ── Broadcast NLE Suite Color Scheme & Tokens ── */
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Fonts */
+  --font-display: 'Space Grotesk', system-ui, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Brand NLE Accents */
+  --accent-amber: #f59e0b;
+  --accent-amber-strong: #d97706;
+  --accent-cobalt: #3b82f6;
+  --accent-cobalt-strong: #2563eb;
+  --accent-emerald: #10b981;
+  --accent-danger: #ef4444;
+
+  /* Light defaults: cool studio slate (#F3F4F6 / #FFFFFF) */
+  --bg-app: #f3f4f6;
+  --bg-panel: #ffffff;
+  --bg-panel-alt: #e8ecf1;
+  --bg-input: #f8fafc;
+  --border-subtle: #d5dce4;
+  --border-strong: #bcc6d3;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-control: #2563eb;
+  --accent-amber-text: #b45309;
+  --accent-cobalt-text: #1d4ed8;
+  --shadow-panel: 0 1px 2px rgba(15, 23, 42, 0.05);
+
+  /* Fallback for browsers without light-dark() */
+  @media (prefers-color-scheme: dark) {
+    --bg-app: #0d0f12;
+    --bg-panel: #161a20;
+    --bg-panel-alt: #1e242d;
+    --bg-input: #0f1318;
+    --border-subtle: #262e3a;
+    --border-strong: #374354;
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --accent-control: #3b82f6;
+    --accent-amber-text: #fbbf24;
+    --accent-cobalt-text: #60a5fa;
+    --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+  }
+
+  /* Modern light-dark() syncs dynamically with <meta name="color-scheme"> */
+  @supports (color: light-dark(white, black)) {
+    --bg-app: light-dark(#f3f4f6, #0d0f12);
+    --bg-panel: light-dark(#ffffff, #161a20);
+    --bg-panel-alt: light-dark(#e8ecf1, #1e242d);
+    --bg-input: light-dark(#f8fafc, #0f1318);
+    --border-subtle: light-dark(#d5dce4, #262e3a);
+    --border-strong: light-dark(#bcc6d3, #374354);
+    --text-primary: light-dark(#0f172a, #f1f5f9);
+    --text-secondary: light-dark(#475569, #94a3b8);
+    --text-muted: light-dark(#64748b, #7b889c);
+    --accent-control: light-dark(#2563eb, #3b82f6);
+    --accent-amber-text: light-dark(#b45309, #fbbf24);
+    --accent-cobalt-text: light-dark(#1d4ed8, #60a5fa);
+    --shadow-panel: light-dark(
+      0 1px 2px rgba(15, 23, 42, 0.05),
+      0 1px 0 rgba(255, 255, 255, 0.03) inset
+    );
+  }
+
+  accent-color: var(--accent-control);
+}
+
+/* Theme toggle icon visibility without JS dependency */
+.theme-icon-dark {
+  display: inline-flex;
+}
+.theme-icon-light {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-icon-dark {
+    display: none;
+  }
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-icon-light {
+    display: inline-flex;
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-icon-dark {
+  display: none;
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-icon-light {
+  display: inline-flex;
+}
+
+/* Base layout */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  accent-color: var(--accent-control);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Always-dark broadcast monitor surface (independent of page theme) */
+.monitor-surface {
+  color-scheme: only dark;
+  background-color: #090b0e;
+  color: #f1f5f9;
+  accent-color: #f59e0b;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tc {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle broadcast grid behind monitor video */
+.monitor-backdrop {
+  background-color: #090b0e;
+  background-image:
+    radial-gradient(circle at 50% 45%, rgba(59, 130, 246, 0.08), transparent 62%),
+    linear-gradient(rgba(148, 163, 184, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.045) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px, 24px 24px;
+}
+
+/* Checkerboard for transparent GIF/image preview */
+.preview-checker {
+  background-image:
+    linear-gradient(45deg, rgba(148, 163, 184, 0.14) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(148, 163, 184, 0.14) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.14) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.14) 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+}
+
+/* Native <dialog> modal scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(5, 7, 10, 0.7);
+  backdrop-filter: blur(4px);
+}
+
+/* Custom hairline scrollbars for pro NLE feel */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+/* Branded native controls fallback */
+@supports not (accent-color: #3b82f6) {
+  progress {
+    -webkit-appearance: none;
+    appearance: none;
+    border: none;
+    background: var(--border-subtle);
+    height: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  progress::-webkit-progress-bar {
+    background: var(--border-subtle);
+  }
+  progress::-webkit-progress-value {
+    background: var(--accent-cobalt);
+  }
+  progress::-moz-progress-bar {
+    background: var(--accent-cobalt);
+  }
+}
+
+/* Clean styled progress bar for exports */
+progress.nle-progress {
+  width: 100%;
+  height: 6px;
+  border: none;
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: var(--border-subtle);
+  accent-color: var(--accent-amber);
+}
+progress.nle-progress::-webkit-progress-bar {
+  background-color: var(--border-subtle);
+  border-radius: 999px;
+}
+progress.nle-progress::-webkit-progress-value {
+  background-color: var(--accent-amber);
+  border-radius: 999px;
+  transition: width 120ms linear;
+}
+progress.nle-progress::-moz-progress-bar {
+  background-color: var(--accent-amber);
+  border-radius: 999px;
+}
+
+/* Interactive timeline track cursor & selection guard */
+.timeline-track {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+/* Focus rings */
+:is(button, a, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-cobalt);
+  outline-offset: 2px;
+}
+
+/* Utility classes for theme tokens */
+.nle-panel {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-panel);
+}
+
+.nle-input {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+.nle-input:hover {
+  border-color: var(--border-strong);
+}
+
+.nle-btn-secondary {
+  background-color: var(--bg-panel-alt);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+.nle-btn-secondary:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+.nle-btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
